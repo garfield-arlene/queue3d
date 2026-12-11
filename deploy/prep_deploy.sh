@@ -159,48 +159,56 @@ if ! SSH_ERR="$(ssh -o ConnectTimeout=10 "$CERT_HOST" true 2>&1 >/dev/null)"; th
 fi
 
 # Is the directory there, and can this account read the newest pair in
-# it? The remote side prints one line per finding, so every problem is
-# listed at once instead of one per run. The directory is passed as a
-# positional argument to sh -c, single-quoted for the remote shell, so
-# spaces or other characters in it need no escaping here.
+# it? The remote side prints one tagged line per finding (Q3D_...), so
+# every problem is listed at once instead of one per run. Only tagged
+# lines on stdout count: ssh's own warnings (e.g. OpenSSH 10's notice
+# about a server without post-quantum key exchange) go to stderr, and
+# anything a login script prints is untagged, so neither can be
+# mistaken for a problem. The directory is passed as a positional
+# argument to sh -c, single-quoted for the remote shell, so spaces or
+# other characters in it need no escaping here.
 echo "Checking $CERT_DIR on $CERT_HOST ..."
 quoted_dir="'$(printf '%s' "$CERT_DIR" | sed "s/'/'\\\\''/g")'"
-REMOTE_CHECK="$(ssh -o ConnectTimeout=10 "$CERT_HOST" "sh -c '
+CHECK_ERR_FILE="$(mktemp)"
+if ! REMOTE_CHECK="$(ssh -o ConnectTimeout=10 "$CERT_HOST" "sh -c '
   dir=\$1
-  if [ ! -e \"\$dir\" ]; then echo \"NODIR\"; exit 0; fi
-  if [ ! -r \"\$dir\" ] || [ ! -x \"\$dir\" ]; then echo \"DIRPERM\"; ls -ld \"\$dir\"; exit 0; fi
+  if [ ! -e \"\$dir\" ]; then echo Q3D_NODIR; exit 0; fi
+  if [ ! -r \"\$dir\" ] || [ ! -x \"\$dir\" ]; then echo Q3D_DIRPERM \$(ls -ld \"\$dir\"); exit 0; fi
   cd \"\$dir\" || exit 0
   fc=\$(ls fullchain*.pem 2>/dev/null | sort -V | tail -n1)
   pk=\$(ls privkey*.pem 2>/dev/null | sort -V | tail -n1)
-  [ -n \"\$fc\" ] || echo \"NOFILE fullchain*.pem\"
-  [ -n \"\$pk\" ] || echo \"NOFILE privkey*.pem\"
+  [ -n \"\$fc\" ] || echo Q3D_NOFILE fullchain*.pem
+  [ -n \"\$pk\" ] || echo Q3D_NOFILE privkey*.pem
   for f in \$fc \$pk; do
     if [ ! -r \"\$f\" ]; then
-      echo \"UNREADABLE \$f\"
-      ls -lL \"\$f\" 2>&1
-      [ -L \"\$f\" ] && echo \"  (\$f is a link to \$(readlink \"\$f\"))\"
+      echo Q3D_UNREADABLE \"\$f\"
+      echo Q3D_INFO \$(ls -lL \"\$f\" 2>&1)
+      [ -L \"\$f\" ] && echo Q3D_INFO \"(\$f is a link to \$(readlink \"\$f\"))\"
     fi
   done
-  echo \"PAIR \$fc \$pk\"
-' sh $quoted_dir" 2>&1)" || fail "Couldn't run the file check on $CERT_HOST: $REMOTE_CHECK"
+  echo Q3D_PAIR \"\$fc\" \"\$pk\"
+' sh $quoted_dir" 2>"$CHECK_ERR_FILE")"; then
+  CHECK_ERR="$(cat "$CHECK_ERR_FILE")"; rm -f "$CHECK_ERR_FILE"
+  fail "Couldn't run the file check on $CERT_HOST: ${CHECK_ERR:-no error text}"
+fi
+rm -f "$CHECK_ERR_FILE"
 
-if echo "$REMOTE_CHECK" | grep -q '^NODIR'; then
+if echo "$REMOTE_CHECK" | grep -q '^Q3D_NODIR'; then
   fail "$CERT_DIR doesn't exist on $CERT_HOST." \
        "Check CERT_DIR for typos. On the cert host, 'sudo certbot certificates' lists each" \
        "certificate's path and expiry (inside a container, run it there)."
 fi
-if echo "$REMOTE_CHECK" | grep -q '^DIRPERM'; then
+if echo "$REMOTE_CHECK" | grep -q '^Q3D_DIRPERM'; then
   fail "The account you log in to $CERT_HOST as can't open $CERT_DIR:" \
-       "  $(echo "$REMOTE_CHECK" | sed -n '2p')" \
+       "  $(echo "$REMOTE_CHECK" | sed -n 's/^Q3D_DIRPERM //p')" \
        "Every directory on the way to it needs read and execute permission for that account."
 fi
 PROBLEMS=()
 while IFS= read -r line; do
   case "$line" in
-    NOFILE*) PROBLEMS+=("No ${line#NOFILE } in $CERT_DIR.") ;;
-    UNREADABLE*) PROBLEMS+=("Can't read ${line#UNREADABLE } in $CERT_DIR - permission denied for the account you log in as.") ;;
-    PAIR*) ;;
-    *) [ -n "$line" ] && PROBLEMS+=("  $line") ;;
+    Q3D_NOFILE*) PROBLEMS+=("No ${line#Q3D_NOFILE } in $CERT_DIR.") ;;
+    Q3D_UNREADABLE*) PROBLEMS+=("Can't read ${line#Q3D_UNREADABLE } in $CERT_DIR - permission denied for the account you log in as.") ;;
+    Q3D_INFO*) PROBLEMS+=("  ${line#Q3D_INFO }") ;;
   esac
 done <<< "$REMOTE_CHECK"
 if [ "${#PROBLEMS[@]}" -gt 0 ]; then
@@ -208,7 +216,11 @@ if [ "${#PROBLEMS[@]}" -gt 0 ]; then
        "certbot recreates these files on every renewal, so a fix made by hand to the old" \
        "files doesn't carry over - see deploy/README.md's 'TLS certificate' section."
 fi
-PAIR_LINE="$(echo "$REMOTE_CHECK" | grep '^PAIR ' | tail -n1)"
+PAIR_LINE="$(echo "$REMOTE_CHECK" | grep '^Q3D_PAIR ' | tail -n1 || true)"
+if [ -z "$PAIR_LINE" ]; then
+  fail "The file check on $CERT_HOST didn't report back as expected. It printed:" \
+       "  $(echo "$REMOTE_CHECK" | head -n 5)"
+fi
 REMOTE_FULLCHAIN="$(echo "$PAIR_LINE" | awk '{print $2}')"
 REMOTE_PRIVKEY="$(echo "$PAIR_LINE" | awk '{print $3}')"
 
