@@ -175,12 +175,15 @@ if ! REMOTE_CHECK="$(ssh -o ConnectTimeout=10 "$CERT_HOST" "sh -c '
   if [ ! -e \"\$dir\" ]; then echo Q3D_NODIR; exit 0; fi
   if [ ! -r \"\$dir\" ] || [ ! -x \"\$dir\" ]; then echo Q3D_DIRPERM \$(ls -ld \"\$dir\"); exit 0; fi
   cd \"\$dir\" || exit 0
-  fc=\$(ls fullchain*.pem 2>/dev/null | sort -V | tail -n1)
-  pk=\$(ls privkey*.pem 2>/dev/null | sort -V | tail -n1)
+  if echo 1 | sort -V >/dev/null 2>&1; then vsort=\"sort -V\"; else vsort=sort; fi
+  fc=\$(ls fullchain*.pem 2>/dev/null | \$vsort | tail -n1)
+  pk=\$(ls privkey*.pem 2>/dev/null | \$vsort | tail -n1)
   [ -n \"\$fc\" ] || echo Q3D_NOFILE fullchain*.pem
   [ -n \"\$pk\" ] || echo Q3D_NOFILE privkey*.pem
   for f in \$fc \$pk; do
-    if [ ! -r \"\$f\" ]; then
+    if [ -L \"\$f\" ] && [ ! -e \"\$f\" ]; then
+      echo Q3D_BROKENLINK \"\$f\" \"\$(readlink \"\$f\")\"
+    elif [ ! -r \"\$f\" ]; then
       echo Q3D_UNREADABLE \"\$f\"
       echo Q3D_INFO \$(ls -lL \"\$f\" 2>&1)
       [ -L \"\$f\" ] && echo Q3D_INFO \"(\$f is a link to \$(readlink \"\$f\"))\"
@@ -204,13 +207,28 @@ if echo "$REMOTE_CHECK" | grep -q '^Q3D_DIRPERM'; then
        "Every directory on the way to it needs read and execute permission for that account."
 fi
 PROBLEMS=()
+BROKEN_LINK=0
 while IFS= read -r line; do
   case "$line" in
     Q3D_NOFILE*) PROBLEMS+=("No ${line#Q3D_NOFILE } in $CERT_DIR.") ;;
     Q3D_UNREADABLE*) PROBLEMS+=("Can't read ${line#Q3D_UNREADABLE } in $CERT_DIR - permission denied for the account you log in as.") ;;
     Q3D_INFO*) PROBLEMS+=("  ${line#Q3D_INFO }") ;;
+    Q3D_BROKENLINK*)
+      link="${line#Q3D_BROKENLINK }"
+      PROBLEMS+=("${link%% *} in $CERT_DIR is a link to ${link#* }, which doesn't exist on $CERT_HOST.")
+      BROKEN_LINK=1
+      ;;
   esac
 done <<< "$REMOTE_CHECK"
+# certbot in a container: live/<domain>/ holds links that only resolve
+# inside the container when they're absolute (/etc/letsencrypt/archive/...
+# rather than ../../archive/...). archive/<domain>/ has the real files.
+if [ "$BROKEN_LINK" -eq 1 ]; then
+  fail "${PROBLEMS[@]}" \
+       "If certbot runs in a container, that link is a path inside the container, not on the host." \
+       "Point CERT_DIR at the archive directory next to live/ instead - the real, numbered files:" \
+       "  CERT_DIR=$(echo "$CERT_DIR" | sed 's|/live/|/archive/|')"
+fi
 if [ "${#PROBLEMS[@]}" -gt 0 ]; then
   fail "${PROBLEMS[@]}" \
        "certbot recreates these files on every renewal, so a fix made by hand to the old" \

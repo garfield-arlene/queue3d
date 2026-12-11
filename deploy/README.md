@@ -396,6 +396,11 @@ steps, so a problem shows up within seconds, with a message naming it:
 - `CERT_DIR` doesn't exist, or the account can't open it,
 - no `fullchain*.pem`/`privkey*.pem` there, or one of them can't be read
   (each unreadable file is listed with its owner and permissions),
+- a file in `live/<domain>/` is a link to a path that doesn't exist on
+  the host. When certbot runs in a container, those links can point at
+  the container's own paths (`/etc/letsencrypt/archive/...`), which
+  only resolve inside it. The message gives the `archive/<domain>/`
+  path to use as `CERT_DIR` instead; it holds the real files,
 - the certificate and key don't belong together (the public key in each
   is compared, so RSA and ECDSA keys both work),
 - the certificate expires in under 30 days. certbot renews at 30 days
