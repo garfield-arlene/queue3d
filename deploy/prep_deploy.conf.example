@@ -1,0 +1,10 @@
+# Copy to prep_deploy.conf (same folder) and fill in. prep_deploy.conf is
+# gitignored, so the real values never reach the repo.
+#
+# The machine that runs certbot: a hostname, user@host, or a
+# ~/.ssh/config Host alias - anything ssh accepts.
+CERT_HOST=certadmin@your-home-server
+
+# The directory on it holding the current certificate and key:
+# certbot's live/<domain>/ or archive/<domain>/.
+CERT_DIR=/etc/letsencrypt/live/your-domain
