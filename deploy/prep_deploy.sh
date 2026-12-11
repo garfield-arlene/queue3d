@@ -1,147 +1,286 @@
 #!/bin/bash
 # Run this on your Mac before ./deploy.sh, whenever you're about to deploy
-# or the TLS cert is due for renewal (every ~90 days - see deploy/README.md's
-# "TLS certificate" section). Does the three things you'd otherwise do by
-# hand each time: pulls the latest code, refreshes deploy/cache/ (via
-# fetch_bundle_assets.sh) to match it, and fetches a fresh copy of the
-# certificate from wherever certbot actually issues it. deploy.sh itself
-# already handles the other half - copying cache/tls/*.pem onto the Pi and
-# installing them there on every run - so after this, ./deploy.sh <host> is
-# the whole rest of the process.
+# or the TLS cert is due for renewal. It does three things you'd otherwise
+# do by hand each time: fetches a fresh copy of the certificate from the
+# machine that runs certbot, pulls the latest code, and refreshes
+# deploy/cache/ (via fetch_bundle_assets.sh) to match it. deploy.sh copies
+# cache/tls/*.pem onto the Pi on every run, so after this, ./deploy.sh
+# <host> is the whole rest of the process.
 #
-# Needs: SSH access to the machine that runs certbot for this deployment's
-# domain (a home server, not this Mac and not the Pi - see deploy/README.md
-# for which one, and why it can't be either of those) - your own key added
-# to its authorized_keys, the same way it already is for the Pi, connecting
-# as an account that can already read both files directly. No sudo, no
-# elevation, no fallback of any kind - per the user, whose account is set
-# up with exactly the access this needs already: this script trusts that
-# and just copies the files.
+# Where the certificate lives is read from deploy/prep_deploy.conf, a
+# local file that is gitignored, so the cert host and its path never end
+# up in this (public) repo. Copy prep_deploy.conf.example to start one.
+# Two command-line arguments still override it for a one-off run:
 #
-# Only two things this needs to know, and only two arguments it takes -
-# the cert host, and the one directory on it holding the current
-# certificate and key. No filenames are assumed there beyond the
-# fullchain*.pem/privkey*.pem prefix: certbot's live/<domain>/ uses the
-# bare, un-numbered fullchain.pem/privkey.pem (symlinks into archive/),
-# but archive/<domain>/ - a perfectly valid, real directory to point
-# this at, and the one an earlier, wrong assumption here broke for -
-# numbers every one of them instead (fullchain1.pem, fullchain2.pem, ...
-# each renewal), never the bare name at all. Rather than guess which
-# scheme <remote-cert-dir> uses, this pulls every file in it and picks
-# the right ones locally once their real names are known - the highest-
-# numbered fullchain*.pem/privkey*.pem, or the only one there if it's
-# not numbered at all. Deliberately neither the cert host nor its
-# directory is hardcoded anywhere below, even as a default - both are
-# only ever passed in at the command line, per the user, so neither
-# ends up committed to this (public) repo.
+#   ./prep_deploy.sh                              # uses prep_deploy.conf
+#   ./prep_deploy.sh <cert-host> <remote-cert-dir>
 #
-# Usage: ./prep_deploy.sh <cert-host> <remote-cert-dir>
-# Example: ./prep_deploy.sh certadmin@your-home-server /etc/letsencrypt/live/your-domain
-# <cert-host> works the same as ./deploy.sh's own <host> argument - a
-# bare hostname, user@host, or a ~/.ssh/config Host alias all work,
-# since this is passed straight through to ssh/scp exactly as typed.
+# <cert-host> is passed straight to ssh/scp: a bare hostname, user@host,
+# or a ~/.ssh/config Host alias. <remote-cert-dir> is the directory on it
+# holding the current certificate and key - certbot's live/<domain>/
+# (bare fullchain.pem/privkey.pem) or archive/<domain>/ (numbered
+# fullchainN.pem/privkeyN.pem); the highest-numbered pair is used.
+#
+# Needs SSH access to <cert-host> with your own key, as an account that
+# can read both files. No sudo, no elevation.
+#
+# The certificate is fetched first, before the slower code and cache
+# steps, so a mistyped host, a wrong directory or an unreadable key fails
+# within seconds with a message saying which. Like deploy.sh, every run
+# ends with one large SUCCESS or FAIL.
 set -euo pipefail
 cd "$(dirname "$0")"
+DEPLOY_DIR="$(pwd)"
+CONF="$DEPLOY_DIR/prep_deploy.conf"
 
-if [ $# -ne 2 ]; then
-  echo "Usage: $0 <cert-host> <remote-cert-dir>" >&2
-  echo "Example: $0 certadmin@your-home-server /path/to/cert/dir" >&2
-  exit 1
-fi
-CERT_HOST="$1"
-REMOTE_CERT_DIR="$2"
+# A certificate with less than this many days left is refused. certbot
+# renews at 30 days left, so anything under that means the renewal
+# failed or <remote-cert-dir> points at an old copy - and the Pi, with no
+# internet, would keep serving it until it expires.
+MIN_DAYS_LEFT=30
 
-# This script lives in deploy/, but git itself only cares that we're
-# somewhere inside the repo - one level up either way. Checked explicitly
-# (not just letting `git pull` fail with its own generic error) so a
-# clone that somehow lost its .git directory, or this script accidentally
-# copied somewhere else entirely, says so plainly rather than failing on
-# some less obvious later step instead.
-cd ..
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "$(pwd) isn't a git repository - can't git pull. Is this a real clone of queue3d?" >&2
-  exit 1
+RESULT_SHOWN=0
+CERT_END=""
+if [ -t 1 ]; then
+  GREEN=$'\033[1;32m'; RED=$'\033[1;31m'; RESET=$'\033[0m'
+else
+  GREEN=""; RED=""; RESET=""
 fi
 
-# Fail loudly rather than pull over uncommitted local changes - this is a
-# deploy machine, not a place real work-in-progress should be sitting
-# uncommitted anyway, so this should never actually trigger in normal use;
-# if it does, something unexpected is going on and silently merging over
-# it would be the wrong call.
-if [ -n "$(git status --porcelain)" ]; then
-  echo "This checkout has uncommitted changes - refusing to git pull over them." >&2
-  echo "Commit, stash, or discard them first, then re-run this script." >&2
+show_success() {
+  RESULT_SHOWN=1
+  echo
+  echo "$GREEN"
+  cat <<'EOF'
+   #####   #     #   #####    #####   #######   #####    #####
+  #     #  #     #  #     #  #     #  #        #     #  #     #
+  #        #     #  #        #        #        #        #
+   #####   #     #  #        #        #####     #####    #####
+        #  #     #  #        #        #              #        #
+  #     #  #     #  #     #  #     #  #        #     #  #     #
+   #####    #####    #####    #####   #######   #####    #####
+EOF
+  echo "$RESET"
+  echo "  Code, deploy/cache/ and the TLS certificate are ready."
+  echo "  Certificate expires: $CERT_END"
+  echo "  Next, on the site's network: ./deploy.sh <host>"
+  echo
+}
+
+# Arguments: one reason each.
+show_fail() {
+  RESULT_SHOWN=1
+  echo >&2
+  echo "$RED" >&2
+  cat >&2 <<'EOF'
+  #######     #     ###  #
+  #          # #     #   #
+  #         #   #    #   #
+  #####    #     #   #   #
+  #        #######   #   #
+  #        #     #   #   #
+  #        #     #  ###  #######
+EOF
+  echo "$RESET" >&2
+  local reason
+  for reason in "$@"; do
+    echo "  - $reason" >&2
+  done
+  echo "  Not ready to deploy." >&2
+  echo >&2
+}
+
+on_exit() {
+  local status=$?
+  if [ "$RESULT_SHOWN" -eq 0 ]; then
+    show_fail "prep_deploy.sh stopped before finishing (exit status $status) - see the messages above."
+  fi
+}
+trap on_exit EXIT
+
+fail() {
+  show_fail "$@"
   exit 1
+}
+
+# Reads KEY=value from prep_deploy.conf without executing it: blank lines
+# and # comments are skipped, surrounding quotes and whitespace trimmed.
+conf_value() {
+  local key="$1" line rest value=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      "$key"*)
+        rest="${line#"$key"}"
+        rest="${rest#"${rest%%[![:space:]]*}"}"
+        case "$rest" in =*) value="${rest#=}" ;; esac
+        ;;
+    esac
+  done < "$CONF"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  value="${value#\"}"; value="${value%\"}"
+  value="${value#\'}"; value="${value%\'}"
+  printf '%s' "$value"
+}
+
+if [ $# -eq 2 ]; then
+  CERT_HOST="$1"
+  CERT_DIR="$2"
+  echo "Using the cert host and directory given on the command line."
+elif [ $# -eq 0 ]; then
+  if [ ! -f "$CONF" ]; then
+    fail "No deploy/prep_deploy.conf. Create it once:" \
+         "  cp prep_deploy.conf.example prep_deploy.conf   (then fill in CERT_HOST and CERT_DIR)" \
+         "or pass both on the command line: $0 <cert-host> <remote-cert-dir>"
+  fi
+  CERT_HOST="$(conf_value CERT_HOST)"
+  CERT_DIR="$(conf_value CERT_DIR)"
+  [ -n "$CERT_HOST" ] || fail "CERT_HOST is missing or empty in $CONF."
+  [ -n "$CERT_DIR" ] || fail "CERT_DIR is missing or empty in $CONF."
+  echo "Using $CONF."
+else
+  fail "Usage: $0   (reads prep_deploy.conf)" \
+       "   or: $0 <cert-host> <remote-cert-dir>"
+fi
+echo "  Cert host:      $CERT_HOST"
+echo "  Cert directory: $CERT_DIR"
+
+# --- 1. The certificate -------------------------------------------------
+
+# Can we log in at all? Separate from the file checks below so a typo in
+# the host name says so, instead of surfacing as a generic scp error.
+echo
+echo "Checking the connection to $CERT_HOST ..."
+if ! SSH_ERR="$(ssh -o ConnectTimeout=10 "$CERT_HOST" true 2>&1 >/dev/null)"; then
+  fail "Couldn't log in to '$CERT_HOST': ${SSH_ERR:-no error text}" \
+       "Check the host name for typos (prep_deploy.conf's CERT_HOST, or the first argument)," \
+       "that this Mac is on a network that can reach it, and that your SSH key is set up there."
 fi
 
-echo "Pulling the latest code ($(git branch --show-current))..."
-# --ff-only, not a plain pull: this machine is only ever meant to deploy
-# what's already been pushed elsewhere, never to hold its own local
-# commits - a real divergence here means something unexpected happened
-# (e.g. a commit made directly on this checkout by mistake), and creating
-# a surprise merge commit to paper over that is worse than just stopping
-# and saying so.
-git pull --ff-only
+# Is the directory there, and can this account read the newest pair in
+# it? The remote side prints one line per finding, so every problem is
+# listed at once instead of one per run. The directory is passed as a
+# positional argument to sh -c, single-quoted for the remote shell, so
+# spaces or other characters in it need no escaping here.
+echo "Checking $CERT_DIR on $CERT_HOST ..."
+quoted_dir="'$(printf '%s' "$CERT_DIR" | sed "s/'/'\\\\''/g")'"
+REMOTE_CHECK="$(ssh -o ConnectTimeout=10 "$CERT_HOST" "sh -c '
+  dir=\$1
+  if [ ! -e \"\$dir\" ]; then echo \"NODIR\"; exit 0; fi
+  if [ ! -r \"\$dir\" ] || [ ! -x \"\$dir\" ]; then echo \"DIRPERM\"; ls -ld \"\$dir\"; exit 0; fi
+  cd \"\$dir\" || exit 0
+  fc=\$(ls fullchain*.pem 2>/dev/null | sort -V | tail -n1)
+  pk=\$(ls privkey*.pem 2>/dev/null | sort -V | tail -n1)
+  [ -n \"\$fc\" ] || echo \"NOFILE fullchain*.pem\"
+  [ -n \"\$pk\" ] || echo \"NOFILE privkey*.pem\"
+  for f in \$fc \$pk; do
+    if [ ! -r \"\$f\" ]; then
+      echo \"UNREADABLE \$f\"
+      ls -lL \"\$f\" 2>&1
+      [ -L \"\$f\" ] && echo \"  (\$f is a link to \$(readlink \"\$f\"))\"
+    fi
+  done
+  echo \"PAIR \$fc \$pk\"
+' sh $quoted_dir" 2>&1)" || fail "Couldn't run the file check on $CERT_HOST: $REMOTE_CHECK"
 
-cd deploy
+if echo "$REMOTE_CHECK" | grep -q '^NODIR'; then
+  fail "$CERT_DIR doesn't exist on $CERT_HOST." \
+       "Check CERT_DIR for typos. On the cert host, 'sudo certbot certificates' lists each" \
+       "certificate's path and expiry (inside a container, run it there)."
+fi
+if echo "$REMOTE_CHECK" | grep -q '^DIRPERM'; then
+  fail "The account you log in to $CERT_HOST as can't open $CERT_DIR:" \
+       "  $(echo "$REMOTE_CHECK" | sed -n '2p')" \
+       "Every directory on the way to it needs read and execute permission for that account."
+fi
+PROBLEMS=()
+while IFS= read -r line; do
+  case "$line" in
+    NOFILE*) PROBLEMS+=("No ${line#NOFILE } in $CERT_DIR.") ;;
+    UNREADABLE*) PROBLEMS+=("Can't read ${line#UNREADABLE } in $CERT_DIR - permission denied for the account you log in as.") ;;
+    PAIR*) ;;
+    *) [ -n "$line" ] && PROBLEMS+=("  $line") ;;
+  esac
+done <<< "$REMOTE_CHECK"
+if [ "${#PROBLEMS[@]}" -gt 0 ]; then
+  fail "${PROBLEMS[@]}" \
+       "certbot recreates these files on every renewal, so a fix made by hand to the old" \
+       "files doesn't carry over - see deploy/README.md's 'TLS certificate' section."
+fi
+PAIR_LINE="$(echo "$REMOTE_CHECK" | grep '^PAIR ' | tail -n1)"
+REMOTE_FULLCHAIN="$(echo "$PAIR_LINE" | awk '{print $2}')"
+REMOTE_PRIVKEY="$(echo "$PAIR_LINE" | awk '{print $3}')"
 
-# The pull above can bring in a new requirements.txt, and the Pi installs
-# Python packages only from deploy/cache/wheels - so the cache has to be
-# refreshed from the code just pulled, every time, not only when someone
-# remembers a dependency changed. A real field upgrade to 9.2.0 failed
-# on exactly that: a wheel cache last fetched for 8.x. Safe to re-run
-# every time - pip download skips wheels already there, and the
-# OrcaSlicer/.deb fetches skip anything already cached.
-echo "Refreshing the offline bundle (wheels, OrcaSlicer, .debs) for this code..."
-./fetch_bundle_assets.sh
+echo "Fetching $REMOTE_FULLCHAIN and $REMOTE_PRIVKEY ..."
+FETCH_TMP="$(mktemp -d)"
+trap 'status=$?; rm -rf "$FETCH_TMP"; (exit $status); on_exit' EXIT
+if ! SCP_ERR="$(scp -q "$CERT_HOST:$CERT_DIR/$REMOTE_FULLCHAIN" "$FETCH_TMP/fullchain.pem" 2>&1)" ||
+   ! SCP_ERR="$(scp -q "$CERT_HOST:$CERT_DIR/$REMOTE_PRIVKEY" "$FETCH_TMP/privkey.pem" 2>&1)"; then
+  fail "Copying the certificate from $CERT_HOST failed: ${SCP_ERR:-no error text}"
+fi
+
+# Do the two files belong together? Compares the public key inside each,
+# which works for RSA and ECDSA keys alike, on OpenSSL and on the
+# LibreSSL macOS ships.
+cert_pub="$(openssl x509 -in "$FETCH_TMP/fullchain.pem" -noout -pubkey 2>/dev/null | openssl md5)" ||
+  fail "$REMOTE_FULLCHAIN from $CERT_HOST isn't a readable certificate."
+key_pub="$(openssl pkey -in "$FETCH_TMP/privkey.pem" -pubout 2>/dev/null | openssl md5)" ||
+  fail "$REMOTE_PRIVKEY from $CERT_HOST isn't a readable private key."
+if [ "$cert_pub" != "$key_pub" ]; then
+  fail "$REMOTE_FULLCHAIN and $REMOTE_PRIVKEY on $CERT_HOST don't belong together." \
+       "This can happen mid-renewal; wait a minute and run this again."
+fi
+
+CERT_END="$(openssl x509 -in "$FETCH_TMP/fullchain.pem" -noout -enddate | sed 's/^notAfter=//')"
+CERT_SUBJECT="$(openssl x509 -in "$FETCH_TMP/fullchain.pem" -noout -subject | sed 's/^subject=[[:space:]]*//')"
+if ! openssl x509 -in "$FETCH_TMP/fullchain.pem" -noout -checkend $((MIN_DAYS_LEFT * 86400)) >/dev/null; then
+  fail "The certificate on $CERT_HOST ($CERT_SUBJECT) expires $CERT_END - less than $MIN_DAYS_LEFT days away." \
+       "certbot renews at 30 days left, so either renewal is failing on the cert host or" \
+       "CERT_DIR points at an old copy. 'certbot certificates' there shows which."
+fi
 
 mkdir -p cache/tls
-
-echo "Fetching the TLS certificate from $CERT_HOST:$REMOTE_CERT_DIR ..."
-# Plain scp, nothing else - no sudo fallback, no elevation, no retry.
-# Trusts the account behind $CERT_HOST already has read access to
-# everything in that directory, per the user. Pulls the whole directory
-# (the wildcard is quoted as one piece with the host:path spec so *it*,
-# not this local shell, expands it - a remote-side glob, same as
-# `scp host:'/path/*.ext' local/` always works) into a throwaway local
-# temp dir, cleaned up on exit regardless of how this script finishes.
-FETCH_TMP="$(mktemp -d)"
-trap 'rm -rf "$FETCH_TMP"' EXIT
-scp -rq "$CERT_HOST:$REMOTE_CERT_DIR/*" "$FETCH_TMP/"
-
-# -V is a natural/version sort, not plain alphabetical - fullchain2.pem
-# has to sort after fullchain10.pem correctly, which plain `sort` gets
-# wrong (comparing "1" before "2" character-by-character). `tail -n1`
-# then picks the highest-numbered one - the current cert - or the only
-# match if <remote-cert-dir> is a live/ directory using the bare,
-# un-numbered name instead.
-fullchain_src="$(find "$FETCH_TMP" -maxdepth 1 -name 'fullchain*.pem' | sort -V | tail -n1)"
-privkey_src="$(find "$FETCH_TMP" -maxdepth 1 -name 'privkey*.pem' | sort -V | tail -n1)"
-if [ -z "$fullchain_src" ] || [ -z "$privkey_src" ]; then
-  echo "No fullchain*.pem/privkey*.pem pair found in $CERT_HOST:$REMOTE_CERT_DIR - it fetched:" >&2
-  ls "$FETCH_TMP" >&2
-  exit 1
+OLD_END=""
+if [ -f cache/tls/fullchain.pem ]; then
+  OLD_END="$(openssl x509 -in cache/tls/fullchain.pem -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)"
 fi
-echo "Using $(basename "$fullchain_src") and $(basename "$privkey_src")"
-cp "$fullchain_src" cache/tls/fullchain.pem
-cp "$privkey_src" cache/tls/privkey.pem
+cp "$FETCH_TMP/fullchain.pem" cache/tls/fullchain.pem
+cp "$FETCH_TMP/privkey.pem" cache/tls/privkey.pem
 chmod 600 cache/tls/privkey.pem
-
-# Confirms the two files actually belong together, the same check used
-# when these were first wired in by hand - a fetch that silently grabbed
-# a stale/mismatched pair (e.g. mid-renewal on the source machine, or the
-# wrong path typed above) would otherwise only surface much later, as a
-# broken HTTPS setup on the Pi after ./deploy.sh has already run.
-cert_modulus="$(openssl x509 -in cache/tls/fullchain.pem -noout -modulus | openssl md5)"
-key_modulus="$(openssl rsa -in cache/tls/privkey.pem -noout -modulus 2>/dev/null | openssl md5)"
-if [ "$cert_modulus" != "$key_modulus" ]; then
-  echo "cache/tls/fullchain.pem and privkey.pem don't match each other -" >&2
-  echo "something went wrong in the fetch above. Not safe to deploy with this pair." >&2
-  exit 1
+echo "Certificate and key match: $CERT_SUBJECT, expires $CERT_END"
+if [ -n "$OLD_END" ] && [ "$OLD_END" != "$CERT_END" ]; then
+  echo "  (replaces the cached one that expired $OLD_END)"
 fi
 
-echo "Certificate and key match. Valid dates:"
-openssl x509 -in cache/tls/fullchain.pem -noout -dates
+# --- 2. The code --------------------------------------------------------
 
+cd ..
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  fail "$(pwd) isn't a git repository - can't git pull. Is this a real clone of queue3d?"
+fi
+# A deploy machine shouldn't hold uncommitted work; pulling over it would
+# hide that something unexpected is going on.
+if [ -n "$(git status --porcelain)" ]; then
+  fail "This checkout has uncommitted changes - refusing to git pull over them." \
+       "Commit, stash, or discard them first, then run this again."
+fi
 echo
-echo "Done. deploy/cache/tls/ is ready - run ./deploy.sh <host> next."
+echo "Pulling the latest code ($(git branch --show-current))..."
+# --ff-only: this machine only deploys what's been pushed elsewhere, so a
+# divergence means something unexpected happened; stop rather than make
+# a surprise merge commit.
+git pull --ff-only || fail "git pull --ff-only failed - see the messages above."
+cd deploy
+
+# --- 3. The offline bundle ----------------------------------------------
+
+# The pull can bring in a new requirements.txt, and the Pi installs Python
+# packages only from cache/wheels, so the cache is refreshed every time.
+# A field upgrade to 9.2.0 once failed on a wheel cache last fetched for
+# 8.x. Cheap to re-run: anything already cached is skipped.
+echo
+echo "Refreshing the offline bundle (wheels, OrcaSlicer, .debs) for this code..."
+./fetch_bundle_assets.sh || fail "fetch_bundle_assets.sh failed - see the messages above."
+
+show_success
