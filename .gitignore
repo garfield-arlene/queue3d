@@ -18,6 +18,11 @@ slicing/models/USN ddg.stl
 # never something to commit; deploy.sh reads straight from here.
 deploy/cache/
 
+# deploy/prep_deploy.sh's local settings - where the TLS certificate
+# lives (cert host and path). Kept out of this public repo; see
+# deploy/prep_deploy.conf.example.
+deploy/prep_deploy.conf
+
 # simulator/run_simulator.sh's own runtime state - a background run's
 # PID file and log, never something to commit.
 simulator/.simulator.pid

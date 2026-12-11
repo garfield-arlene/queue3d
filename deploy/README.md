@@ -358,48 +358,59 @@ instead on a machine that does have internet, for a real domain the
 user already controls (a subdomain of an existing personal domain,
 `q3d.home.mygarfield.us`), then copied here.
 
-**`./prep_deploy.sh <cert-host> <remote-cert-dir>`** does this (and
-pulls the latest code and refreshes `deploy/cache/` to match it first,
-via `fetch_bundle_assets.sh`) in one step - run it on your Mac before
-`./deploy.sh` whenever you're about to deploy, or the cert is due for
-renewal. Only two things it needs to know, and only two arguments it
-takes: `<cert-host>` is the machine that runs certbot - a *third*
-machine, distinct from both the Pi (`./deploy.sh`'s own separate
-target) and this Mac, and works exactly like `./deploy.sh`'s own
-`<host>` argument (bare hostname, `user@host`, or a `~/.ssh/config`
-Host alias, passed straight through to ssh/scp as typed) - and
-`<remote-cert-dir>` is the one directory on it holding the current
-certificate and key. No filenames are assumed beyond the
-`fullchain*.pem`/`privkey*.pem` prefix: certbot's `live/<domain>/` uses
-the bare, un-numbered `fullchain.pem`/`privkey.pem` (symlinks into
-`archive/`), but `archive/<domain>/` - a perfectly valid, real directory
-to point this at - numbers every one instead (`fullchain1.pem`,
-`fullchain2.pem`, ... each renewal), never the bare name at all.
-Neither the host nor the directory is hardcoded anywhere in the script,
-even as a default - both are only ever passed in at the command line,
-per the user, so neither ends up committed to this (public) repo:
+**`./prep_deploy.sh`** does this, and also pulls the latest code and
+refreshes `deploy/cache/` to match it (via `fetch_bundle_assets.sh`).
+Run it on your Mac before `./deploy.sh` whenever you're about to deploy,
+or the cert is due for renewal.
+
+It reads where the certificate lives from **`deploy/prep_deploy.conf`**,
+a local file that is gitignored, so the cert host and path never reach
+this (public) repo. Set it up once:
 
 ```bash
-./prep_deploy.sh certadmin@your-home-server /etc/letsencrypt/live/q3d.home.mygarfield.us
-# or, pointed at archive/ instead of live/:
-./prep_deploy.sh certadmin@your-home-server /etc/letsencrypt/archive/q3d.home.mygarfield.us
+cp prep_deploy.conf.example prep_deploy.conf
+# then edit the two lines:
+CERT_HOST=certadmin@your-home-server
+CERT_DIR=/etc/letsencrypt/live/your-domain
 ```
 
-Needs your own key already added to that machine's `authorized_keys`,
-the same way it already is for the Pi, connecting as an account that
-can already read everything in that directory directly - no sudo, no
-elevation, no fallback of any kind. Per the user, whose account on that
-machine is already set up with exactly that access: this script trusts
-it and just copies the files with a plain `scp`, nothing more. Pulls
-the whole directory into a throwaway local temp dir (cleaned up on
-exit, success or failure), then picks the highest-numbered
-`fullchain*.pem`/`privkey*.pem` pair there (a natural/version sort, not
-alphabetical - `fullchain2.pem` has to sort after `fullchain10.pem`
-correctly) into `deploy/cache/tls/`, confirms they actually match each
-other (the same `openssl ... -modulus` check done by hand the first
-time this cert was wired in - catches a fetch that grabbed a
-stale/mismatched pair, rather than that only surfacing later as a
-broken HTTPS setup on the Pi), and prints the cert's valid dates.
+`CERT_HOST` is the machine that runs certbot - a *third* machine,
+distinct from both the Pi and this Mac - and is passed straight to
+ssh/scp: a bare hostname, `user@host`, or a `~/.ssh/config` Host alias.
+`CERT_DIR` is the directory on it holding the current certificate and
+key: certbot's `live/<domain>/` (bare `fullchain.pem`/`privkey.pem`,
+symlinks into `archive/`) or `archive/<domain>/` (numbered
+`fullchain1.pem`, `fullchain2.pem`, ... one per renewal; the highest is
+used, by natural sort). For a one-off run against somewhere else, pass
+both on the command line instead and the file is ignored:
+`./prep_deploy.sh <cert-host> <remote-cert-dir>`.
+
+Needs your own SSH key on that machine, as an account that can read
+both files directly - no sudo, no elevation.
+
+The certificate is handled first, before the slower code and cache
+steps, so a problem shows up within seconds, with a message naming it:
+
+- the host can't be reached or logged in to (usually a typo in
+  `CERT_HOST`),
+- `CERT_DIR` doesn't exist, or the account can't open it,
+- no `fullchain*.pem`/`privkey*.pem` there, or one of them can't be read
+  (each unreadable file is listed with its owner and permissions),
+- a file in `live/<domain>/` is a link to a path that doesn't exist on
+  the host. When certbot runs in a container, those links can point at
+  the container's own paths (`/etc/letsencrypt/archive/...`), which
+  only resolve inside it. The message gives the `archive/<domain>/`
+  path to use as `CERT_DIR` instead; it holds the real files,
+- the certificate and key don't belong together (the public key in each
+  is compared, so RSA and ECDSA keys both work),
+- the certificate expires in under 30 days. certbot renews at 30 days
+  left, so this means renewal is failing on the cert host or `CERT_DIR`
+  points at an old copy - and the Pi, with no internet, would keep
+  serving it until it expired.
+
+Only once all of that passes does the pair go into `deploy/cache/tls/`.
+Like `deploy.sh`, every run ends with one large **SUCCESS** (showing the
+certificate's expiry date) or **FAIL** (with the reasons).
 
 **Doing it by hand instead** (what `prep_deploy.sh` above actually
 automates) still works fine, if you'd rather not set up SSH access
@@ -565,10 +576,12 @@ the Pi* - the Pi itself never needs internet again.
 
 Every upgrade is the same two commands, from `deploy/` on the Mac:
 
-1. **`./prep_deploy.sh <cert-host> <remote-cert-dir>`** - needs
-   internet, so run it before leaving for the site. Pulls the latest
-   code, refreshes `deploy/cache/` to match it (wheels, OrcaSlicer,
-   every `.deb`), and fetches the current TLS certificate.
+1. **`./prep_deploy.sh`** - needs internet and the cert host, so run
+   it before leaving for the site. Fetches the current TLS certificate
+   (from the host and path in `prep_deploy.conf` - see "TLS
+   certificate" above), pulls the latest code, and refreshes
+   `deploy/cache/` to match it (wheels, OrcaSlicer, every `.deb`). Don't
+   go on to step 2 unless it ends in SUCCESS.
 2. **`./deploy.sh q3d.local`** - on the site's network. Checks the
    cache against the code before touching the Pi, then installs,
    restarts, and checks the result, test slice included (see step 7).
