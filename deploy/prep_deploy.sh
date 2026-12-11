@@ -67,12 +67,13 @@ EOF
   echo
 }
 
-# Arguments: one reason each.
+# Arguments: one reason each. Printed to stdout, like everything else
+# here, so a log saved with a plain > or tee keeps the reasons.
 show_fail() {
   RESULT_SHOWN=1
-  echo >&2
-  echo "$RED" >&2
-  cat >&2 <<'EOF'
+  echo
+  echo "$RED"
+  cat <<'EOF'
   #######     #     ###  #
   #          # #     #   #
   #         #   #    #   #
@@ -81,13 +82,13 @@ show_fail() {
   #        #     #   #   #
   #        #     #  ###  #######
 EOF
-  echo "$RESET" >&2
+  echo "$RESET"
   local reason
   for reason in "$@"; do
-    echo "  - $reason" >&2
+    echo "  - $reason"
   done
-  echo "  Not ready to deploy." >&2
-  echo >&2
+  echo "  Not ready to deploy."
+  echo
 }
 
 on_exit() {
