@@ -572,6 +572,16 @@ network. From this point on, every future update is just steps 5-6
 again, run from wherever your laptop happens to be *on the same LAN as
 the Pi* - the Pi itself never needs internet again.
 
+## Releasing a new version
+
+Change `app/VERSION` in the pull request. Once it's merged to `main` and
+the security checks pass, `.github/workflows/release.yml` tags the commit
+`v<version>` and publishes a GitHub release, using the pull request's
+description as the notes, so write that for whoever will read the
+release. A merge that doesn't change `app/VERSION` releases nothing.
+
+A release doesn't touch the Pi. Deploying is still the two steps below.
+
 ## Ongoing updates
 
 Every upgrade is the same two commands, from `deploy/` on the Mac:
