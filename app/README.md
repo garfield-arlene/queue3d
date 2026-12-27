@@ -2892,6 +2892,10 @@ clear of Pilgrims/First-Thanksgiving imagery.
   refused while the user already has a copy that's a draft or in the
   queue, so a double-click can't make two.
 
+  The same page has **Reprint** for `done` jobs, the user's own reprint
+  (`jobs.reprint_job()`) with the admin recorded in the log. The new job
+  belongs to the original submitter and still needs approval.
+
 ### Login rate-limiting
 
 **Why this exists:** PINs are short by design (low

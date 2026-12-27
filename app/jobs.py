@@ -783,7 +783,7 @@ def restore_job(session: Session, job: Job, user: User, admin: Admin | None = No
     return new_job
 
 
-def reprint_job(session: Session, job: Job, user: User) -> Job:
+def reprint_job(session: Session, job: Job, user: User, admin: Admin | None = None) -> Job:
     """One-click "print another exactly as it was queued" - per the user,
     distinct from restore_job() above: restore explicitly lands on an
     editable draft for "fixing or tweaking" before resubmitting, since a
@@ -806,7 +806,11 @@ def reprint_job(session: Session, job: Job, user: User) -> Job:
 
     A fresh queued_at (matching submit_draft's own convention), same as
     requeue_job() below - genuinely joins the back of the line, not the
-    position the original job happened to hold."""
+    position the original job happened to hold.
+
+    `user` is who the new job belongs to. `admin` is set when an admin
+    asked for it (the Finished jobs page): the job is still the original
+    submitter's, and the log names the admin."""
     _require_status(job, JobStatus.done)
     archived_stl, archived_makerbot, archived_supports = archive_paths(job.id)
     if not archived_stl.exists() or not archived_makerbot.exists():
@@ -844,8 +848,8 @@ def reprint_job(session: Session, job: Job, user: User) -> Job:
     new_job.filament_grams = read_makerbot_filament_g(new_makerbot)
     session.add(new_job)
     log_event(
-        session, new_job.id, f"user:{user.name}", "reprint_queued",
-        detail=f"from job #{job.id} ({job.original_filename})",
+        session, new_job.id, _admin_actor(admin) if admin else f"user:{user.name}", "reprint_queued",
+        detail=f"from job #{job.id} ({job.original_filename})" + (f" for {user.name}" if admin else ""),
     )
     session.commit()
     session.refresh(new_job)

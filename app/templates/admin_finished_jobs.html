@@ -24,7 +24,8 @@
 
   <p class="muted">
     <strong>Send back</strong> puts a copy in the submitter's own list to
-    change and submit again, with your note.
+    change and submit again, with your note. <strong>Reprint</strong>
+    (done jobs only) queues another one for them, exactly as it was.
   </p>
 
   {% if action_error %}<p class="error">{{ action_error }}</p>{% endif %}
@@ -48,6 +49,13 @@
           <td class="muted">{{ job.admin_note or job.failure_reason or "" }}</td>
           <td><a href="/admin/jobs/{{ job.id }}/log">Log</a></td>
           <td>
+            {% if row.can_reprint %}
+              {# Asks first: each click queues one more copy. #}
+              <form method="post" action="/admin/jobs/{{ job.id }}/reprint{{ ('?' + request.url.query) if request.url.query else '' }}"
+                    onsubmit="return confirm('Add another copy of job #{{ job.id }} to the queue?')">
+                <button type="submit">Reprint</button>
+              </form>
+            {% endif %}
             {% if row.current_copy %}
               <span class="muted">with {{ row.user_name }} as job #{{ row.current_copy.id }} ({{ row.current_copy.status.value }})</span>
             {% elif row.can_send_back %}
