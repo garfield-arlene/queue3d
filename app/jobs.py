@@ -676,7 +676,40 @@ def delete_own_job(session: Session, job: Job, user: User) -> None:
     )
 
 
-def restore_job(session: Session, job: Job, user: User) -> Job:
+# What the submitter sees when an admin sends a job back without a note.
+SENT_BACK_DEFAULT_NOTE = "Change what's needed, then submit it again."
+
+
+def restored_copy_in_progress(session: Session, job: Job) -> Job | None:
+    """A copy of this archived job (see restore_job) that its owner still
+    has as a draft or in the queue, or None."""
+    return session.exec(
+        select(Job)
+        .where(Job.restored_from_job_id == job.id)
+        .where(Job.status.not_in(list(TERMINAL_STATUSES)))
+        .order_by(Job.id.desc())
+    ).first()
+
+
+def send_job_back(session: Session, job: Job, admin: Admin, note: str = "") -> Job:
+    """An admin putting an archived job back in its submitter's own list,
+    as an editable draft - requested from the field, for a failed print the
+    submitter needed to change. The same copy restore_job makes for the
+    submitter; `note` says what to change and is shown to them. Refused
+    while they already have a copy on the go, so a double-click or a second
+    admin doesn't leave them with two."""
+    user = session.get(User, job.user_id)
+    if user is None:
+        raise JobActionError("The user who submitted this job no longer exists.")
+    if user.disabled:
+        raise JobActionError(f"{user.name}'s account is disabled, so they couldn't open it.")
+    existing = restored_copy_in_progress(session, job)
+    if existing is not None:
+        raise JobActionError(f"Job #{job.id} is already back with {user.name}, as job #{existing.id} ({existing.status.value}).")
+    return restore_job(session, job, user, admin=admin, note=note)
+
+
+def restore_job(session: Session, job: Job, user: User, admin: Admin | None = None, note: str = "") -> Job:
     """Copies an archived job's model into a brand-new draft the user can
     modify and resubmit, rather than only being able to start over with a
     fresh upload - per README.md's to-do list, "useful both for fixing a
@@ -702,7 +735,11 @@ def restore_job(session: Session, job: Job, user: User) -> Job:
     Deliberately does NOT itself schedule the re-slice - the caller
     (routers/user.py, which already owns the BackgroundTasks dependency
     for every other job-creating action) does that immediately after,
-    the exact same shape upload() already uses."""
+    the exact same shape upload() already uses.
+
+    `admin` is set when an admin did this for the user (send_job_back).
+    Their note is kept as the new draft's own admin_note, which is
+    otherwise always empty on a draft."""
     _require_status(job, *TERMINAL_STATUSES)
     archived_stl, _archived_makerbot, _archived_supports = archive_paths(job.id)
     if not archived_stl.exists():
@@ -723,6 +760,7 @@ def restore_job(session: Session, job: Job, user: User) -> Job:
         offset_y=job.offset_y,
         color_name=job.color_name,
         restored_from_job_id=job.id,
+        admin_note=(note.strip() or SENT_BACK_DEFAULT_NOTE) if admin is not None else None,
     )
     session.add(new_job)
     session.commit()
@@ -732,10 +770,14 @@ def restore_job(session: Session, job: Job, user: User) -> Job:
     shutil.copy(archived_stl, new_stl_path)
     new_job.stl_path = str(new_stl_path)
     session.add(new_job)
-    log_event(
-        session, new_job.id, f"user:{user.name}", "restored",
-        detail=f"from job #{job.id} ({job.original_filename}, was {job.status.value})",
-    )
+    detail = f"from job #{job.id} ({job.original_filename}, was {job.status.value})"
+    if admin is None:
+        log_event(session, new_job.id, f"user:{user.name}", "restored", detail=detail)
+    else:
+        log_event(
+            session, new_job.id, _admin_actor(admin), "sent_back",
+            detail=f"{detail} to {user.name}: {new_job.admin_note}",
+        )
     session.commit()
     session.refresh(new_job)
     return new_job

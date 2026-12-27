@@ -2885,6 +2885,13 @@ clear of Pilgrims/First-Thanksgiving imagery.
   drafts restored earlier), and its edit page repeats the reason under
   "What to change".
 
+  An admin can also do it for them: **Send back** on the Finished jobs
+  page (`jobs.send_job_back()`, logged as `sent_back`) makes the same
+  copy. The admin's optional note is stored as the draft's own
+  `admin_note` and shown on the user's dashboard and edit page. It's
+  refused while the user already has a copy that's a draft or in the
+  queue, so a double-click can't make two.
+
 ### Login rate-limiting
 
 **Why this exists:** PINs are short by design (low

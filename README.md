@@ -392,6 +392,10 @@ for the full design rationale behind each.
   `queued`/`approved`; once released and printing, an admin is already
   acting on it and the option disappears. Logged in the activity log
   like any other change.
+- **Send back** - an admin can put a finished job (rejected, failed, done
+  or expired) back in its submitter's own list, from the Finished jobs
+  page. It arrives as an editable draft with the admin's note on what to
+  change.
 - **Restore & edit, and Reprint** - two ways to reuse a job that's
   already reached a final outcome, instead of only being able to start
   over with a fresh upload. "Restore & edit" (any `rejected`, `failed`,

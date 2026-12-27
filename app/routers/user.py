@@ -796,12 +796,15 @@ def _sent_back_reason(session: Session, job: Job) -> dict | None:
     """For a draft made by "Fix and resubmit": the job it was copied from
     and the admin's reason that one was rejected or failed, so the edit
     page can repeat what to change. None for anything else, or once the
-    source job is gone."""
+    source job is gone. A copy an admin sent back themselves (see
+    jobs.send_job_back) has their note on it, which comes first."""
     if job.restored_from_job_id is None:
         return None
     source = session.get(Job, job.restored_from_job_id)
     if source is None or source.user_id != job.user_id:
         return None
+    if job.admin_note:
+        return {"job": source, "verb": "sent back by an admin", "reason": job.admin_note}
     if source.status == JobStatus.rejected and source.admin_note:
         return {"job": source, "verb": "rejected", "reason": source.admin_note}
     if source.status == JobStatus.failed and source.failure_reason:
