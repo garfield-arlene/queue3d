@@ -1,0 +1,87 @@
+name: Release
+
+# Tags and publishes a GitHub release when a new version reaches main:
+# merge a pull request that changes app/VERSION, and this does the rest.
+# Merges that leave app/VERSION alone release nothing.
+#
+# Runs after "Security checks" passes on main, not alongside it, so a
+# commit that fails a check is never released. GitHub always uses main's
+# own copy of this file for a workflow_run, so changes to it only take
+# effect once merged.
+#
+# Nothing is built or attached. deploy/prep_deploy.sh gathers what the Pi
+# needs on the laptop, and that bundle holds the TLS private key, so it
+# must never be uploaded here.
+
+on:
+  workflow_run:
+    workflows: ["Security checks"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# One at a time, so two quick merges can't both create the same tag.
+concurrency:
+  group: release
+
+jobs:
+  release:
+    # `push` only: a pull request from a fork's own `main` also counts as
+    # branch "main" above, and must never get this job's write access.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+      pull-requests: read # read the merged pull request's description
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The commit that was checked, which may no longer be main's latest.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # every tag, to see what's already released
+      - name: Tag and release app/VERSION if it's new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < app/VERSION)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::app/VERSION is '$version', not a version like 9.8.0"
+            exit 1
+          fi
+          tag="v$version"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released - nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # A tag with no release: an earlier run stopped halfway. Finish
+          # it if it's this commit, otherwise leave it for a person.
+          if tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")"; then
+            if [ "$tagged" != "$SHA" ]; then
+              echo "::error::$tag already exists on another commit ($tagged) and has no release"
+              exit 1
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "queue3d $tag" "$SHA"
+            git push origin "refs/tags/$tag"
+          fi
+
+          # Notes are the merged pull request's description, through a file
+          # so its text is never run as part of this script. GitHub's own
+          # list of changes is used for a direct push or an empty one.
+          gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+            --jq "[.[] | select(.merge_commit_sha == \"$SHA\")][0].body // \"\"" > "$RUNNER_TEMP/notes.md"
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$tag" --verify-tag --title "queue3d $tag" "${notes[@]}"
+          echo "Released $tag." >> "$GITHUB_STEP_SUMMARY"

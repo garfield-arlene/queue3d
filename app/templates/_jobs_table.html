@@ -87,6 +87,11 @@
             {% endif %}
           </td>
           <td class="muted">
+            {# Only a draft an admin sent back has a note this early (see
+               jobs.send_job_back). #}
+            {% if job.admin_note and job.status.value in ('submitted', 'sliced', 'slice_failed') %}
+              <strong>An admin sent this back to you:</strong> {{ job.admin_note }}<br>
+            {% endif %}
             {% if job.status.value == 'uploaded' %}
               not sliced yet - Slice it if you want it (View 3D to check
               first), or Delete it if you don't

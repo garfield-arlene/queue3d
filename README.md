@@ -392,6 +392,11 @@ for the full design rationale behind each.
   `queued`/`approved`; once released and printing, an admin is already
   acting on it and the option disappears. Logged in the activity log
   like any other change.
+- **Send back** - an admin can put a finished job (rejected, failed, done
+  or expired) back in its submitter's own list, from the Finished jobs
+  page. It arrives as an editable draft with the admin's note on what to
+  change. For a `done` job, an admin can also **Reprint** it from there:
+  another copy goes in the queue unchanged, under the original submitter.
 - **Restore & edit, and Reprint** - two ways to reuse a job that's
   already reached a final outcome, instead of only being able to start
   over with a fresh upload. "Restore & edit" (any `rejected`, `failed`,
@@ -643,6 +648,16 @@ enough for everything else to keep moving without it)
 **Accounts**
 - No permission scoping between admins yet - every one has identical,
   full access; decided later.
+
+## Decisions
+
+Settled questions, so they don't get reopened.
+
+- **No infill control for users.** It was requested in feedback about a
+  14-hour print, but changing infill wouldn't bring the print time down;
+  only making the model smaller would.
+- **`app/data/queue3d.db.before-restore` is test data.** Its users, jobs
+  and PINs are fake, so it's fine in a public repo.
 
 ## Project layout
 

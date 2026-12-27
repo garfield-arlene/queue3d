@@ -55,12 +55,39 @@ from pseudonyms import Scrubber
 from version import APP_VERSION
 
 
-def _manifest_text(job_count: int, event_count: int, feedback_count: int) -> str:
+# Events can be recorded a minute or so out of order without anything
+# being wrong; a bigger step back means the clock itself moved.
+CLOCK_STEP_MIN_S = 600
+
+
+def _clock_text(events) -> str:
+    """Every point where the clock went backwards, going by the order
+    events were recorded in. `events` is all_events()'s newest-first list."""
+    steps = []
+    previous = None
+    for event, _filename, _photo_path in reversed(events):
+        if previous is not None and (previous.at - event.at).total_seconds() > CLOCK_STEP_MIN_S:
+            steps.append(
+                f"  {previous.at:%Y-%m-%d %H:%M:%S} -> {event.at:%Y-%m-%d %H:%M:%S} UTC"
+                f" (events {previous.id} and {event.id})\n"
+            )
+        previous = event
+    if not steps:
+        return "Clock: never went backwards in the activity log.\n"
+    return (
+        "Clock: WENT BACKWARDS at the points below, so dates around them\n"
+        "are wrong. The activity log is in the order things happened.\n" + "".join(steps)
+    )
+
+
+def _manifest_text(job_count: int, event_count: int, feedback_count: int, clock: str) -> str:
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     return (
         f"queue3d support bundle\n"
         f"Generated: {generated_at}\n"
         f"App version: {APP_VERSION}\n"
+        f"\n"
+        f"{clock}"
         f"\n"
         f"Contents:\n"
         f"  database.db      - a copy of the live database (every job,\n"
@@ -70,7 +97,9 @@ def _manifest_text(job_count: int, event_count: int, feedback_count: int) -> str
         f"  feedback.txt     - every user/admin-submitted feedback report,\n"
         f"                     most recent first ({feedback_count} report(s))\n"
         f"  journal.txt      - the service's systemd journal for the last\n"
-        f"                     {JOURNAL_DAYS} days (the app's own output and errors)\n"
+        f"                     {JOURNAL_DAYS} days (the app's own output and errors),\n"
+        f"                     then every boot on record and the kernel's\n"
+        f"                     warnings (disk, power and USB problems)\n"
         f"  models/          - the model the slicer was given (an STL; .obj\n"
         f"                     and .3mf uploads are stored converted) for\n"
         f"                     every job that ever recorded a slice error\n"
@@ -132,9 +161,18 @@ def _journal_text() -> str:
     journalctl = shutil.which("journalctl")
     if journalctl is None:
         return "(journalctl isn't available here, so there's no service journal to include)\n"
-    cmd = [journalctl, "--no-pager", "-o", "short-iso", "--since", f"-{JOURNAL_DAYS} days"]
-    for unit in _JOURNAL_UNITS:
-        cmd += ["-u", unit]
+    since = ["-o", "short-iso", "--since", f"-{JOURNAL_DAYS} days"]
+    units = [arg for unit in _JOURNAL_UNITS for arg in ("-u", unit)]
+    return (
+        _run_journalctl([journalctl, "--no-pager", *since, *units])
+        + "\n=== Boots on record ===\n"
+        + _run_journalctl([journalctl, "--no-pager", "--list-boots"])
+        + "\n=== Kernel warnings and errors ===\n"
+        + _run_journalctl([journalctl, "--no-pager", *since, "-p", "warning", "-n", "2000", "_TRANSPORT=kernel"])
+    )
+
+
+def _run_journalctl(cmd: list[str]) -> str:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -142,7 +180,7 @@ def _journal_text() -> str:
     text = result.stdout
     if result.stderr.strip():
         text += f"\n(journalctl exited {result.returncode}: {result.stderr.strip()})\n"
-    return text or "(the service journal is empty)\n"
+    return text or "(nothing in the journal)\n"
 
 
 def _activity_log_text(events, scrubber: Scrubber) -> str:
@@ -216,7 +254,7 @@ def build_support_bundle(session: Session) -> Path:
         _scrub_database(db_path, scrubber)
 
         manifest_path = tmp / "manifest.txt"
-        manifest_path.write_text(_manifest_text(len(jobs_for_models), len(events), len(reports)))
+        manifest_path.write_text(_manifest_text(len(jobs_for_models), len(events), len(reports), _clock_text(events)))
 
         # Built from the live rows, so scrubbed as whole text: actors
         # first (exact), then every remaining name and filename.

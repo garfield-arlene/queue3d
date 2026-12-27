@@ -1,0 +1,10 @@
+[Unit]
+Description=Save the clock every 5 minutes
+
+[Timer]
+# Counted from boot, not the calendar, so a wrong clock can't stop it.
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
