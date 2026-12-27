@@ -643,6 +643,12 @@ cat /sys/class/rtc/rtc0/date /sys/class/rtc/rtc0/time    # UTC
 journalctl -b -u queue3d-clock -u queue3d-clock-save
 ```
 
+Then test it with the power off: run `sudo poweroff`, unplug the Pi for
+10 minutes, plug it back in, and run `date`. If the time is right, the
+module is working. If it's about 10 minutes behind, the Pi is still using
+its last saved time: check that `/dev/rtc0` exists, the module is on the
+right pins, and its battery is good.
+
 ## Printer pairing
 
 Required before any job can actually be released to print - the app
