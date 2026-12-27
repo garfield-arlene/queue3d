@@ -1556,6 +1556,15 @@ recorded - a failed photo capture (`PrinterError`) still delays it the
 same way a successful one does, while correctly leaving
 `photo_path` `None` and `failure_reason` set.
 
+### When the clock is wrong
+
+The Pi loses time whenever its power is cut (see deploy/README.md's "The
+clock, and cutting the power"). So the activity log, a job's log and the
+backup history are ordered by row id, the order things were recorded in,
+not by time. A last backup dated in the future counts as overdue. The
+admin dashboard fetches `/admin/clock` and warns if it's more than five
+minutes from the browser's clock.
+
 ### Persistent printer connection
 
 **Why this exists - a real hardware limitation, not
@@ -2875,6 +2884,17 @@ clear of Pilgrims/First-Thanksgiving imagery.
   (`Job.restored_from_job_id`, schema 9.3.0, filled in from the log for
   drafts restored earlier), and its edit page repeats the reason under
   "What to change".
+
+  An admin can also do it for them: **Send back** on the Finished jobs
+  page (`jobs.send_job_back()`, logged as `sent_back`) makes the same
+  copy. The admin's optional note is stored as the draft's own
+  `admin_note` and shown on the user's dashboard and edit page. It's
+  refused while the user already has a copy that's a draft or in the
+  queue, so a double-click can't make two.
+
+  The same page has **Reprint** for `done` jobs, the user's own reprint
+  (`jobs.reprint_job()`) with the admin recorded in the log. The new job
+  belongs to the original submitter and still needs approval.
 
 ### Login rate-limiting
 
@@ -5289,6 +5309,9 @@ and tracebacks, which the database doesn't record.
 `deploy/remote_install.sh` adds the `queue3d` user to the
 `systemd-journal` group so it can read it; if it can't, `journal.txt`
 says why instead.
+
+It ends with every boot on record and the kernel's warnings. The manifest
+lists each point where the clock went backwards.
 
 **`job_id` is a real FK, but `job_filename` is also snapshotted alongside
 it at submission time** - the same "stay readable even if the thing it

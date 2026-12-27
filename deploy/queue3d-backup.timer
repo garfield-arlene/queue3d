@@ -8,6 +8,11 @@ OnCalendar=*-*-* 03:00:00
 # school), catches up on the next boot instead of silently skipping
 # straight to tomorrow's scheduled time.
 Persistent=true
+# Also shortly after every boot. Persistent= only catches up if the clock
+# is past the last run, and after a power cut it can be days before it:
+# a real field boot ran with no backup at all. A second run on the same
+# day just refreshes that day's snapshot.
+OnBootSec=10min
 
 [Install]
 WantedBy=timers.target

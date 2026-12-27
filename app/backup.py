@@ -75,7 +75,7 @@ def get_last_successful_backup(session: Session) -> BackupRecord | None:
     return session.exec(
         select(BackupRecord)
         .where(BackupRecord.success == True)  # noqa: E712 (SQLAlchemy needs ==, not `is`)
-        .order_by(BackupRecord.started_at.desc())
+        .order_by(BackupRecord.id.desc())
     ).first()
 
 
@@ -83,7 +83,10 @@ def is_stale(record: BackupRecord | None) -> bool:
     if record is None:
         return True
     age = datetime.now(timezone.utc) - record.started_at.replace(tzinfo=timezone.utc)
-    return age.total_seconds() > STALE_AFTER_HOURS * 3600
+    # A last backup "in the future" means the clock has gone back since
+    # (the Pi loses time when its power is cut). Its real age is unknown,
+    # so that counts as stale too, rather than as perfectly fresh.
+    return not -3600 <= age.total_seconds() <= STALE_AFTER_HOURS * 3600
 
 
 # How many past BackupRecord rows the admin-facing history page shows -
@@ -100,7 +103,7 @@ def get_backup_history(session: Session, limit: int = HISTORY_LIMIT) -> list[Bac
     an admin should be able to see the actual history, not just trust a
     single "last backup" timestamp on the dashboard."""
     return session.exec(
-        select(BackupRecord).order_by(BackupRecord.started_at.desc()).limit(limit)
+        select(BackupRecord).order_by(BackupRecord.id.desc()).limit(limit)
     ).all()
 
 APP_DIR = Path(__file__).resolve().parent

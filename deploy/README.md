@@ -592,6 +592,47 @@ Every upgrade is the same two commands, from `deploy/` on the Mac:
 Nothing on the Pi side changes about this process whether it's the
 first deploy or the fiftieth.
 
+## The clock, and cutting the power
+
+The Pi 4 has no battery-backed clock and the site has no internet, so
+the Pi can't know how long it was switched off. After a power cut it
+starts from the last time it saved. In a real field bundle it came back a
+week in the past.
+
+**Avoid cutting the power.** Plug the Pi into an outlet that stays on,
+not the power strip that's switched off at the end of the day; the
+printer can stay on the strip. If the Pi does have to go off, shut it
+down first with `sudo poweroff` and wait for its green light to stop.
+
+**Every deploy sets the clock.** `deploy.sh` compares the Pi's clock
+with your laptop's and `remote_install.sh` corrects the Pi before doing
+anything else, so check that your laptop's own clock is right.
+
+**Between deploys**, the admin dashboard warns when the Pi's clock
+doesn't match the browser's, and shows the command that fixes it. Give
+the date *and* the time: `date -s 2026-12-11` alone sets midnight.
+
+**Fitting a clock module (the real fix).** Any DS3231 module for the
+Raspberry Pi works, with its battery (usually a CR2032 or a soldered
+cell). With the Pi shut down and unplugged, fit it on the header pins its
+instructions show (3.3V, SDA, SCL, GND: pins 1, 3, 5 and 9). Then, once:
+
+```bash
+echo 'dtoverlay=i2c-rtc,ds3231' | sudo tee -a /boot/firmware/config.txt
+sudo reboot
+ls /dev/rtc0            # should exist now
+```
+
+Run `./deploy.sh` again, which sets the module from your laptop. (Or set
+the time with `sudo date -s "..."`, then `sudo systemctl start
+queue3d-clock-save`.) From then on `queue3d-clock.service` sets the Pi's
+clock from the module at every boot. To check:
+
+```bash
+cat /sys/class/rtc/rtc0/date /sys/class/rtc/rtc0/time    # UTC
+journalctl -b -u queue3d-clock -u queue3d-clock-save
+```
+
 ## Printer pairing
 
 Required before any job can actually be released to print - the app

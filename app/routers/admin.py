@@ -6,8 +6,10 @@ below) by an admin who's already signed in, never by an outsider. Approving/
 releasing print jobs is a position of trust over many users' shared printer
 time; open admin signup would defeat the whole point of the review gate."""
 
+import time
 import zoneinfo
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -63,11 +65,15 @@ from jobs import (
     queue_wait_seconds,
     reject,
     release,
+    reprint_job,
     requeue_job,
+    restored_copy_in_progress,
+    send_job_back,
+    slice_and_update,
     untracked_print_in_progress,
     user_has_active_jobs,
 )
-from models import Admin, Color, Job, QUEUE_STATUSES, Settings, TERMINAL_STATUSES, User
+from models import Admin, Color, Job, JobStatus, QUEUE_STATUSES, Settings, TERMINAL_STATUSES, User
 from printer import PrinterError, connection_status, pairing_status, start_pairing, system_information
 from pseudonyms import Scrubber
 from support_bundle import build_support_bundle
@@ -220,6 +226,14 @@ def dashboard(
     return templates.TemplateResponse(
         request, "admin_dashboard.html", _dashboard_context(session, admin, filters=filters)
     )
+
+
+@router.get("/clock")
+def server_clock(admin: Admin = Depends(require_admin)):
+    """The Pi's clock, for admin_dashboard.html to compare with the
+    browser's. Fetched, not rendered into the page: a page reopened from
+    the browser's cache would carry an old time and raise a false alarm."""
+    return {"now": time.time()}
 
 
 @router.get("/dashboard/jobs-table")
@@ -1286,16 +1300,86 @@ def finished_jobs_page(
     session: Session = Depends(get_session),
     filters: dict = Depends(job_filter_params),
 ):
+    return _finished_jobs_response(request, session, admin, filters)
+
+
+@router.post("/jobs/{job_id}/send-back")
+def send_back_job(
+    request: Request,
+    job_id: int,
+    background_tasks: BackgroundTasks,
+    note: str = Form("", max_length=500),
+    admin: Admin = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    """Puts a copy of a finished job in its submitter's own list as a
+    draft (see jobs.send_job_back), and slices it, the same as the
+    submitter's own restore does. The original stays here, so whatever
+    filter was on still has its rows."""
+    job = _get_job_or_404(session, job_id)
+    try:
+        new_job = send_job_back(session, job, admin, note)
+    except JobActionError as e:
+        filters = job_filters_from_query_params(request.query_params)
+        return _finished_jobs_response(request, session, admin, filters, str(e))
+    background_tasks.add_task(
+        slice_and_update,
+        new_job.id,
+        Path(new_job.stl_path),
+        new_job.supports_enabled,
+        new_job.support_style,
+        scale_factor=new_job.scale_factor,
+        rotate_x=new_job.rotate_x,
+        rotate_y=new_job.rotate_y,
+        rotate_z=new_job.rotate_z,
+    )
+    return _filtered_redirect("/admin/jobs/finished", request, True)
+
+
+@router.post("/jobs/{job_id}/reprint")
+def reprint_finished_job(
+    request: Request,
+    job_id: int,
+    admin: Admin = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    """Queues another copy of a done job for its original submitter,
+    exactly as it was sliced - see jobs.reprint_job. Goes to the queue
+    afterwards, where the new job is waiting to be approved."""
+    job = _get_job_or_404(session, job_id)
+    try:
+        user = session.get(User, job.user_id)
+        if user is None:
+            raise JobActionError("The user who submitted this job no longer exists.")
+        reprint_job(session, job, user, admin=admin)
+    except JobActionError as e:
+        filters = job_filters_from_query_params(request.query_params)
+        return _finished_jobs_response(request, session, admin, filters, str(e))
+    return RedirectResponse("/admin/dashboard", status_code=303)
+
+
+def _finished_jobs_response(
+    request: Request, session: Session, admin: Admin, filters: dict, action_error: str | None = None
+):
     rows = []
     for job in finished_jobs(session, **filters):
         user = session.get(User, job.user_id)
-        rows.append({"job": job, "user_name": user.name if user else "?"})
+        rows.append(
+            {
+                "job": job,
+                "user_name": user.name if user else "?",
+                "current_copy": restored_copy_in_progress(session, job),
+                "can_reprint": user is not None and job.status == JobStatus.done and bool(job.makerbot_path),
+                "can_send_back": user is not None and not user.disabled and bool(job.stl_path),
+            }
+        )
     return templates.TemplateResponse(
         request,
         "admin_finished_jobs.html",
         {
             "admin": admin,
             "rows": rows,
+            "action_error": action_error,
             # Filter form state - see templates/_job_filters.html.
             # Scoped to TERMINAL_STATUSES only - nothing else can appear
             # in this view's own query at all.

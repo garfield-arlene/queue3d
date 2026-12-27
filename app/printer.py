@@ -194,10 +194,12 @@ class _MakerBotClient:
 
     def _read_loop(self):
         buf = b""
+        # Held here because close() clears self._sock from another thread.
+        sock = self._sock
         while not self._stop:
             if not buf:
                 try:
-                    chunk = self._sock.recv(4096)
+                    chunk = sock.recv(4096)
                 except OSError:
                     break
                 if not chunk:
@@ -216,13 +218,16 @@ class _MakerBotClient:
             # cheap, structural way to tell the two apart regardless of
             # which framing the printer is actually using right now.
             if time.monotonic() < self._camera_mode_until and buf[:1] != b"{":
-                buf = self._consume_camera_frame(buf)
+                try:
+                    buf = self._consume_camera_frame(sock, buf)
+                except OSError:
+                    break
                 continue
 
             msg, buf = self._extract_message(buf)
             if msg is None:
                 try:
-                    chunk = self._sock.recv(4096)
+                    chunk = sock.recv(4096)
                 except OSError:
                     break
                 if not chunk:
@@ -242,11 +247,14 @@ class _MakerBotClient:
                 # rather than have some other thread race this one for
                 # the socket (see capture_one_frame's docstring for
                 # why that was the original, buggier approach).
-                buf = self._consume_camera_frame(buf)
+                try:
+                    buf = self._consume_camera_frame(sock, buf)
+                except OSError:
+                    break
                 continue
             self._dispatch(parsed)
 
-    def _consume_camera_frame(self, buf: bytes) -> bytes:
+    def _consume_camera_frame(self, sock: socket.socket, buf: bytes) -> bytes:
         """Reads this camera_frame notification's 16-byte header + JPEG
         payload directly off the socket (blocking further recv()s as
         needed, same as the outer loop would) and, if a capture is
@@ -260,34 +268,44 @@ class _MakerBotClient:
         here (not just the first) - see that attribute's docstring in
         __init__ for why a fixed deadline isn't safe.
 
+        A notification isn't always followed by a frame: around the end of
+        a stream the next thing sent can be an ordinary JSON reply. That
+        reply used to be read as a frame header, giving a frame size of
+        about 2GB; this thread then waited for the rest of the "frame",
+        the health check got no answer for 25 seconds, and the connection
+        was dropped - costing a re-pairing after a photo that had worked.
+        A header can't start with '{', so that means there's no frame.
+
         A bounded per-recv timeout (_FRAME_RECV_TIMEOUT) is a deliberate
         safety net, not a normal-path expectation: this thread's socket
         otherwise has no timeout at all (see connect()), so any bug in
         this method - a miscomputed frame_size chief among them - would
         otherwise block forever with nothing to surface it. A timeout here
-        propagates out of _read_loop and ends the thread; _connected_client's
+        ends _read_loop and so the thread; _connected_client's
         health check then notices the dead connection on the next call and
         reconnects (needing a fresh pairing) rather than hanging forever."""
         _FRAME_RECV_TIMEOUT = 30
-        orig_timeout = self._sock.gettimeout()
-        self._sock.settimeout(_FRAME_RECV_TIMEOUT)
+        orig_timeout = sock.gettimeout()
+        sock.settimeout(_FRAME_RECV_TIMEOUT)
         try:
-            while len(buf) < 16:
-                chunk = self._sock.recv(65536)
+            while len(buf) < 16 and buf[:1] != b"{":
+                chunk = sock.recv(65536)
                 if not chunk:
                     return b""
                 buf += chunk
+            if buf[:1] == b"{":
+                return buf
             header, buf = buf[:16], buf[16:]
             frame_size, _width, _height, _fourth = struct.unpack(">IIII", header)
 
             while len(buf) < frame_size:
-                chunk = self._sock.recv(65536)
+                chunk = sock.recv(65536)
                 if not chunk:
                     return b""
                 buf += chunk
             jpeg_data, buf = buf[:frame_size], buf[frame_size:]
         finally:
-            self._sock.settimeout(orig_timeout)
+            sock.settimeout(orig_timeout)
 
         self._camera_mode_until = time.monotonic() + self._camera_grace_period
         if self._camera_result is not None:

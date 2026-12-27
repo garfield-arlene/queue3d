@@ -42,6 +42,20 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# --clock-offset=N: how many seconds this Pi's clock is behind the
+# laptop's, measured by deploy.sh just before running this.
+CLOCK_OFFSET=""
+for arg in "$@"; do
+  case "$arg" in
+    --clock-offset=*) CLOCK_OFFSET="${arg#--clock-offset=}" ;;
+    *) echo "Unknown argument: $arg" >&2; exit 1 ;;
+  esac
+done
+if [ -n "$CLOCK_OFFSET" ] && ! [[ "$CLOCK_OFFSET" =~ ^-?[0-9]+$ ]]; then
+  echo "Invalid --clock-offset: $CLOCK_OFFSET" >&2
+  exit 1
+fi
+
 # The live database + scratch/queue/archive live on a dedicated external
 # drive (see queue3d.service's own RequiresMountsFor/QUEUE3D_DATA_DIR),
 # not the SD card - this script itself writes there directly too (the
@@ -84,6 +98,29 @@ if [ -n "$MISSING_PKGS" ]; then
     echo "  sudo apt install -y$MISSING_PKGS" >&2
     exit 1
   fi
+fi
+
+# Set the clock before anything below uses the date: the pre-upgrade
+# backup is named by it, and the oldest of those are deleted by it. A jump
+# forward also makes the daily backup and cleanup timers fire at once, in
+# the middle of the upgrade, so they're stopped first. The timer step
+# further down starts them again; the trap covers a run that fails before
+# reaching it.
+if [ -n "$CLOCK_OFFSET" ]; then
+  if [ "${CLOCK_OFFSET#-}" -gt 2 ]; then
+    trap 'systemctl start queue3d-backup.timer queue3d-cleanup.timer 2>/dev/null || true' EXIT
+    systemctl stop queue3d-backup.timer queue3d-cleanup.timer 2>/dev/null || true
+    echo "Setting the clock from the laptop. Was: $(date)"
+    # `date`, not `timedatectl set-time`, which refuses while NTP is on.
+    date -s "@$(( $(date +%s) + CLOCK_OFFSET ))" >/dev/null
+    echo "Now: $(date)"
+  else
+    echo "The clock already matches the laptop: $(date)"
+  fi
+  # Tells queue3d_clock.py the system clock is the one to trust, so it
+  # sets a clock module from it, not the other way round.
+  mkdir -p /run/queue3d-clock
+  touch /run/queue3d-clock/rtc-adopted
 fi
 
 # A dedicated, unprivileged, no-login system account for the service
@@ -303,6 +340,23 @@ echo "Installing the systemd unit..."
 cp "$STAGING_DIR/queue3d.service" /etc/systemd/system/queue3d.service
 systemctl daemon-reload
 systemctl enable queue3d
+
+# Keeps the clock right across power cuts - see queue3d_clock.py. In
+# /usr/local/lib, owned by root, not $APP_DIR: it runs as root, and
+# everything in $APP_DIR belongs to the app's own account.
+echo "Installing the clock service..."
+install -D -m 755 "$STAGING_DIR/queue3d_clock.py" /usr/local/lib/queue3d/queue3d_clock.py
+cp "$STAGING_DIR/queue3d-clock.service" "$STAGING_DIR/queue3d-clock-save.service" \
+  "$STAGING_DIR/queue3d-clock-save.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now queue3d-clock.service queue3d-clock-save.timer
+systemctl start queue3d-clock-save.service
+
+# Keep the system journal across power cuts, for the support bundle.
+install -D -m 644 "$STAGING_DIR/journald-queue3d.conf" /etc/systemd/journald.conf.d/90-queue3d.conf
+mkdir -p /var/log/journal
+systemctl restart systemd-journald
+journalctl --flush
 
 # Daily backup (backup.py) and draft-expiry cleanup (cleanup_drafts.py),
 # now actually wired in rather than left as "run manually to test, or

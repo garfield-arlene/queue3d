@@ -22,13 +22,21 @@
     3D preview stay reachable here after it leaves that list.
   </p>
 
+  <p class="muted">
+    <strong>Send back</strong> puts a copy in the submitter's own list to
+    change and submit again, with your note. <strong>Reprint</strong>
+    (done jobs only) queues another one for them, exactly as it was.
+  </p>
+
+  {% if action_error %}<p class="error">{{ action_error }}</p>{% endif %}
+
   {% include "_job_filters.html" %}
 
   {% if not rows %}
     <p class="muted">Nothing finished yet.</p>
   {% else %}
     <table>
-      <tr><th>User</th><th>File</th><th></th><th></th><th>Status</th><th>Finished</th><th>Note</th><th></th></tr>
+      <tr><th>User</th><th>File</th><th></th><th></th><th>Status</th><th>Finished</th><th>Note</th><th></th><th></th></tr>
       {% for row in rows %}
         {% set job = row.job %}
         <tr>
@@ -40,6 +48,23 @@
           <td class="muted">{{ job.finished_at | local_time }}</td>
           <td class="muted">{{ job.admin_note or job.failure_reason or "" }}</td>
           <td><a href="/admin/jobs/{{ job.id }}/log">Log</a></td>
+          <td>
+            {% if row.can_reprint %}
+              {# Asks first: each click queues one more copy. #}
+              <form method="post" action="/admin/jobs/{{ job.id }}/reprint{{ ('?' + request.url.query) if request.url.query else '' }}"
+                    onsubmit="return confirm('Add another copy of job #{{ job.id }} to the queue?')">
+                <button type="submit">Reprint</button>
+              </form>
+            {% endif %}
+            {% if row.current_copy %}
+              <span class="muted">with {{ row.user_name }} as job #{{ row.current_copy.id }} ({{ row.current_copy.status.value }})</span>
+            {% elif row.can_send_back %}
+              <form method="post" action="/admin/jobs/{{ job.id }}/send-back{{ ('?' + request.url.query) if request.url.query else '' }}">
+                <input type="text" name="note" maxlength="500" placeholder="what to change (optional)" aria-label="Note for {{ row.user_name }}">
+                <button type="submit">Send back</button>
+              </form>
+            {% endif %}
+          </td>
         </tr>
       {% endfor %}
     </table>

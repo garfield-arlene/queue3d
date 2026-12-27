@@ -1,0 +1,10 @@
+[Unit]
+Description=Save the clock for the next boot
+After=queue3d-clock.service
+
+[Service]
+Type=oneshot
+Environment=QUEUE3D_DATA_DIR=/mnt/queue3d-data
+RuntimeDirectory=queue3d-clock
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/queue3d/queue3d_clock.py save
