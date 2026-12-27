@@ -644,6 +644,16 @@ enough for everything else to keep moving without it)
 - No permission scoping between admins yet - every one has identical,
   full access; decided later.
 
+## Decisions
+
+Settled questions, so they don't get reopened.
+
+- **No infill control for users.** It was requested in feedback about a
+  14-hour print, but changing infill wouldn't bring the print time down;
+  only making the model smaller would.
+- **`app/data/queue3d.db.before-restore` is test data.** Its users, jobs
+  and PINs are fake, so it's fine in a public repo.
+
 ## Project layout
 
 - `app/` - the web app (FastAPI). Start here for setup instructions.
