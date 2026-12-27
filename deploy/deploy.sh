@@ -249,8 +249,36 @@ rsync -az "${RSYNC_PROGRESS[@]}" queue3d-cleanup.service queue3d-cleanup.timer "
 rsync -az "${RSYNC_PROGRESS[@]}" nginx-queue3d.conf "$TARGET:$STAGING_DIR/"
 rsync -az "${RSYNC_PROGRESS[@]}" remote_install.sh "$TARGET:$STAGING_DIR/"
 
+rsync -az "${RSYNC_PROGRESS[@]}" queue3d_clock.py queue3d-clock.service queue3d-clock-save.service queue3d-clock-save.timer journald-queue3d.conf "$TARGET:$STAGING_DIR/"
+
+# The Pi has no battery-backed clock and no internet, so its time is
+# often wrong - a week behind, in a real field bundle. This laptop's
+# clock is the best one on site, so remote_install.sh sets the Pi's from
+# it before doing anything that depends on the date. What's sent is the
+# difference between the two clocks, not a time: a time would be stale by
+# however long the sudo password takes to type. Both are UTC seconds, so
+# neither machine's timezone matters.
+#
+# A laptop clock earlier than the commit being deployed is itself wrong,
+# and is never copied to the Pi.
+CLOCK_ARG=""
+PI_NOW="$(ssh "$TARGET" "date +%s" | tr -d '[:space:]')"
+LAPTOP_NOW="$(date +%s)"
+COMMIT_TIME="$(git log -1 --format=%ct 2>/dev/null || echo 0)"
+case "$PI_NOW" in
+  ''|*[!0-9]*) echo "WARNING: couldn't read the Pi's clock - leaving it as it is." >&2 ;;
+  *)
+    if [ "$LAPTOP_NOW" -lt "$COMMIT_TIME" ]; then
+      echo "WARNING: this laptop's clock ($(date)) is earlier than the code being deployed, so it must be wrong - leaving the Pi's clock as it is." >&2
+    else
+      CLOCK_ARG="--clock-offset=$((LAPTOP_NOW - PI_NOW))"
+      echo "The Pi's clock is $((LAPTOP_NOW - PI_NOW)) seconds behind this laptop's (negative means ahead)."
+    fi
+    ;;
+esac
+
 echo "Running the install/upgrade on $TARGET (needs your sudo password there)..."
-ssh -t "$TARGET" "sudo bash $STAGING_DIR/remote_install.sh"
+ssh -t "$TARGET" "sudo bash $STAGING_DIR/remote_install.sh $CLOCK_ARG"
 
 echo "Done. Cleaning up the staging directory..."
 ssh "$TARGET" "rm -rf $STAGING_DIR"
@@ -263,11 +291,13 @@ ssh "$TARGET" "rm -rf $STAGING_DIR"
 echo "Final check: confirming $TARGET is serving queue3d $EXPECTED_VERSION ..."
 read -r -d '' REMOTE_CHECK <<'EOF' || true
 echo "state=$(systemctl is-active queue3d)"
+echo "clock=$(date +%s)"
 echo "version=$(curl -sk --max-time 15 https://127.0.0.1/login | grep -o '<footer>queue3d v[^<]*' | head -1 | sed 's/^<footer>queue3d v//')"
 EOF
 FINAL_CHECK="$(ssh "$TARGET" "$REMOTE_CHECK" || true)"
 RUNNING_STATE="$(echo "$FINAL_CHECK" | sed -n 's/^state=//p')"
 RUNNING_VERSION="$(echo "$FINAL_CHECK" | sed -n 's/^version=//p' | tr -d '[:space:]')"
+PI_CLOCK="$(echo "$FINAL_CHECK" | sed -n 's/^clock=//p' | tr -d '[:space:]')"
 FAILURES=()
 if [ -z "$FINAL_CHECK" ]; then
   FAILURES+=("Couldn't run the final check on $TARGET over ssh.")
@@ -277,6 +307,13 @@ else
     FAILURES+=("https://127.0.0.1/login on the Pi didn't answer with a queue3d version.")
   elif [ "$RUNNING_VERSION" != "$EXPECTED_VERSION" ]; then
     FAILURES+=("The Pi is serving queue3d $RUNNING_VERSION, but this checkout is $EXPECTED_VERSION.")
+  fi
+  # The check itself can take 15 seconds or so, hence the minute of slack.
+  if [ -n "$CLOCK_ARG" ] && [ -n "$PI_CLOCK" ]; then
+    CLOCK_DIFF=$(($(date +%s) - PI_CLOCK))
+    if [ "${CLOCK_DIFF#-}" -gt 60 ]; then
+      FAILURES+=("The Pi's clock is still $CLOCK_DIFF seconds behind this laptop's (negative means ahead).")
+    fi
   fi
 fi
 if [ "${#FAILURES[@]}" -gt 0 ]; then

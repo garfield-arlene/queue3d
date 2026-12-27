@@ -188,9 +188,11 @@ def distinct_job_colors(session: Session) -> list[str]:
 
 
 def job_events(session: Session, job_id: int) -> list[JobEvent]:
-    """A job's full audit trail, oldest first - see models.JobEvent."""
+    """A job's full audit trail, oldest first - see models.JobEvent. By id,
+    the order things were recorded in, not by time: the Pi's clock can go
+    backwards after a power cut."""
     return session.exec(
-        select(JobEvent).where(JobEvent.job_id == job_id).order_by(JobEvent.at.asc())
+        select(JobEvent).where(JobEvent.job_id == job_id).order_by(JobEvent.id.asc())
     ).all()
 
 
@@ -231,7 +233,7 @@ def all_events(
         .join(Job, JobEvent.job_id == Job.id, isouter=True)
     )
     query = apply_event_filters(query, q=q, actor=actor, action=action, date_from=date_from, date_to=date_to)
-    return session.exec(query.order_by(JobEvent.at.desc()).limit(limit)).all()
+    return session.exec(query.order_by(JobEvent.id.desc()).limit(limit)).all()
 
 
 def distinct_event_actions(session: Session) -> list[str]:

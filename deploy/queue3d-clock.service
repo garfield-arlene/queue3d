@@ -1,0 +1,24 @@
+[Unit]
+Description=Restore the clock before queue3d starts
+# Early boot, ahead of anything that reads the time: time-set.target is
+# what every calendar timer waits for. After timesyncd, which restores its
+# own saved time first.
+DefaultDependencies=no
+RequiresMountsFor=/mnt/queue3d-data
+After=systemd-timesyncd.service systemd-modules-load.service
+Before=time-set.target queue3d.service shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=QUEUE3D_DATA_DIR=/mnt/queue3d-data
+RuntimeDirectory=queue3d-clock
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/queue3d/queue3d_clock.py restore
+# A clean shutdown saves the exact time.
+ExecStop=/usr/bin/python3 -I /usr/local/lib/queue3d/queue3d_clock.py save
+
+[Install]
+WantedBy=multi-user.target

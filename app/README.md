@@ -1556,6 +1556,15 @@ recorded - a failed photo capture (`PrinterError`) still delays it the
 same way a successful one does, while correctly leaving
 `photo_path` `None` and `failure_reason` set.
 
+### When the clock is wrong
+
+The Pi loses time whenever its power is cut (see deploy/README.md's "The
+clock, and cutting the power"). So the activity log, a job's log and the
+backup history are ordered by row id, the order things were recorded in,
+not by time. A last backup dated in the future counts as overdue. The
+admin dashboard fetches `/admin/clock` and warns if it's more than five
+minutes from the browser's clock.
+
 ### Persistent printer connection
 
 **Why this exists - a real hardware limitation, not
@@ -5289,6 +5298,9 @@ and tracebacks, which the database doesn't record.
 `deploy/remote_install.sh` adds the `queue3d` user to the
 `systemd-journal` group so it can read it; if it can't, `journal.txt`
 says why instead.
+
+It ends with every boot on record and the kernel's warnings. The manifest
+lists each point where the clock went backwards.
 
 **`job_id` is a real FK, but `job_filename` is also snapshotted alongside
 it at submission time** - the same "stay readable even if the thing it

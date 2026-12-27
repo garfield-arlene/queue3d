@@ -17,6 +17,38 @@
 {% block content %}
   <h2>Signed in as {{ admin.username }}</h2>
 
+  {# The Pi has no battery-backed clock and no internet, so cutting its
+     power can leave it days behind. This device's own clock is the only
+     other one to compare with. #}
+  <p class="error" id="clock-warning" hidden>
+    The queue3d server's clock doesn't match this device's: it says
+    <strong id="clock-server"></strong>, and this device says
+    <strong id="clock-device"></strong>. Dates on jobs, backups and draft
+    expiry will be wrong until it's set. If this device is right, run this
+    on the server: <code id="clock-command"></code>
+  </p>
+  <script>
+    (async () => {
+      const before = Date.now();
+      let server;
+      try {
+        const r = await fetch("/admin/clock", { cache: "no-store" });
+        server = (await r.json()).now * 1000;
+      } catch (e) {
+        return;
+      }
+      const device = Date.now();
+      // Five minutes, and never less than the request itself took.
+      if (Math.abs(server - device) < 5 * 60 * 1000 + (device - before)) return;
+      document.getElementById("clock-server").textContent = new Date(server).toLocaleString();
+      document.getElementById("clock-device").textContent = new Date(device).toLocaleString();
+      // UTC with a Z, so the server's own timezone can't change the meaning.
+      const iso = new Date(device).toISOString().slice(0, 19) + "Z";
+      document.getElementById("clock-command").textContent = `sudo date -s "${iso}"`;
+      document.getElementById("clock-warning").hidden = false;
+    })();
+  </script>
+
   <p{% if backup_stale %} class="error"{% else %} class="muted"{% endif %}>
     {% if last_backup %}
       Last successful backup: {{ last_backup.started_at | local_time }}

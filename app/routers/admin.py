@@ -6,6 +6,7 @@ below) by an admin who's already signed in, never by an outsider. Approving/
 releasing print jobs is a position of trust over many users' shared printer
 time; open admin signup would defeat the whole point of the review gate."""
 
+import time
 import zoneinfo
 from datetime import datetime, timezone
 
@@ -220,6 +221,14 @@ def dashboard(
     return templates.TemplateResponse(
         request, "admin_dashboard.html", _dashboard_context(session, admin, filters=filters)
     )
+
+
+@router.get("/clock")
+def server_clock(admin: Admin = Depends(require_admin)):
+    """The Pi's clock, for admin_dashboard.html to compare with the
+    browser's. Fetched, not rendered into the page: a page reopened from
+    the browser's cache would carry an old time and raise a false alarm."""
+    return {"now": time.time()}
 
 
 @router.get("/dashboard/jobs-table")
